@@ -1,7 +1,7 @@
 """Futoshiki Blitz solver.
 
 Reads a batch of Futoshiki puzzles from <input dir>/<id>.in and writes the
-solved grids to <output dir>/<id>.out.
+solved grids to <output dir>/<id>.out (stdin to stdout when run by hand).
 
 Each cell keeps its possible values as a bitmask (bit v set = value v is
 still possible).  Propagation is queue driven:
@@ -9,45 +9,100 @@ still possible).  Propagation is queue driven:
   * every inequality a < b keeps b above a's smallest value and a below
     b's largest value, so bounds travel through chains of empty cells,
   * at each fixed point a value that fits in only one cell of a row or a
-    column is placed there (hidden single).
-Search branches on the open cell with the fewest values left.
+    column is placed there (hidden single), and a row or column that has
+    lost a value altogether is a contradiction.
+A cell is queued only when that can lead somewhere: it became a single
+value, or it has an inequality and its smallest or largest value moved.
+Search branches on the open cell with the fewest values left: first the
+smallest value, then (on failure) the cell without it, propagated again.
 """
 import os
 import sys
+
+_TABLES = {}
+
+
+def _fix(D, u, single, push):
+    """Place the values of `single` that fit only one cell of unit u."""
+    for c in u:
+        m = D[c]
+        s = m & single
+        if s and m != s:
+            if s & (s - 1):
+                return False
+            D[c] = s
+            push(c)
+    return True
+
+
+def tables(n):
+    t = _TABLES.get(n)
+    if t is None:
+        nn = n * n
+        peers = []
+        for c in range(nn):
+            r, k = divmod(c, n)
+            peers.append(tuple([r * n + j for j in range(n) if j != k]
+                               + [i * n + k for i in range(n) if i != r]))
+        units = [tuple(range(r * n, r * n + n)) for r in range(n)]
+        units += [tuple(range(k, nn, n)) for k in range(n)]
+        rowu = [nn + c // n for c in range(nn)]
+        colu = [nn + n + c % n for c in range(nn)]
+        t = _TABLES[n] = (peers, units, rowu, colu)
+    return t
 
 
 def solve_puzzle(n, grid, ineqs):
     nn = n * n
     full = (1 << (n + 1)) - 2
-    peers = []
-    for c in range(nn):
-        r, k = divmod(c, n)
-        peers.append([r * n + j for j in range(n) if j != k]
-                     + [i * n + k for i in range(n) if i != r])
-    units = [list(range(r * n, r * n + n)) for r in range(n)]
-    units += [list(range(k, nn, n)) for k in range(n)]
+    peers, units, rowu, colu = tables(n)
     above = [[] for _ in range(nn)]  # cells that must hold a larger value
     below = [[] for _ in range(nn)]  # cells that must hold a smaller value
+    hasq = [False] * nn
+    deg = [0] * nn
     for a, b in ineqs:
         above[a].append(b)
         below[b].append(a)
+        hasq[a] = True
+        hasq[b] = True
+        deg[a] += 1
+        deg[b] += 1
 
     def prop(D, q):
+        peers_ = peers
+        above_ = above
+        below_ = below
+        hasq_ = hasq
+        rowu_ = rowu
+        colu_ = colu
+        push = q.append
+        pop = q.pop
         while True:
             while q:
-                c = q.pop()
+                c = pop()
                 m = D[c]
                 if not m & (m - 1):
+                    u = rowu_[c]
+                    if D[u] & m:
+                        # already placed here: this is a repeat queue entry
+                        continue
+                    D[u] |= m
+                    D[colu_[c]] |= m
                     nm = ~m
-                    for p in peers[c]:
+                    for p in peers_[c]:
                         d = D[p]
                         if d & m:
-                            d &= nm
-                            if not d:
-                                return False
-                            D[p] = d
-                            q.append(p)
-                ab = above[c]
+                            nd = d & nm
+                            if not nd & (nd - 1):
+                                if not nd:
+                                    return False
+                                D[p] = nd
+                                push(p)
+                            else:
+                                D[p] = nd
+                                if hasq_[p] and ((d & -d) == m or m << 1 > d):
+                                    push(p)
+                ab = above_[c]
                 if ab:
                     keep = -((m & -m) << 1)
                     for p in ab:
@@ -57,8 +112,8 @@ def solve_puzzle(n, grid, ineqs):
                             if not nd:
                                 return False
                             D[p] = nd
-                            q.append(p)
-                be = below[c]
+                            push(p)
+                be = below_[c]
                 if be:
                     keep = (1 << (m.bit_length() - 1)) - 1
                     for p in be:
@@ -68,8 +123,11 @@ def solve_puzzle(n, grid, ineqs):
                             if not nd:
                                 return False
                             D[p] = nd
-                            q.append(p)
-            # hidden singles
+                            push(p)
+            # hidden singles, and every value still somewhere in each unit
+            # D[nn + u] holds the values already placed in unit u (rows,
+            # then columns), so only values not yet placed count here.
+            k = nn
             for u in units:
                 once = 0
                 twice = 0
@@ -79,30 +137,26 @@ def solve_puzzle(n, grid, ineqs):
                     once |= m
                 if once != full:
                     return False
-                single = once & ~twice
-                if single:
-                    for c in u:
-                        m = D[c]
-                        s = m & single
-                        if s and m != s:
-                            if s & (s - 1):
-                                return False
-                            D[c] = s
-                            q.append(c)
+                s = once & ~twice & ~D[k]
+                k += 1
+                if s and not _fix(D, u, s, push):
+                    return False
             if not q:
                 return True
 
     def search(D):
+        r = range(nn)
         while True:
             best = -1
-            bc = 99
-            for i in range(nn):
+            bc = 999
+            # fewest values first; among equals, the most inequalities
+            for i in r:
                 k = D[i].bit_count()
-                if 1 < k < bc:
-                    bc = k
-                    best = i
-                    if k == 2:
-                        break
+                if k > 1:
+                    k = k * 8 - deg[i]
+                    if k < bc:
+                        bc = k
+                        best = i
             if best < 0:
                 return D
             m = D[best]
@@ -110,62 +164,69 @@ def solve_puzzle(n, grid, ineqs):
             E = D[:]
             E[best] = b
             if prop(E, [best]):
-                r = search(E)
-                if r is not None:
-                    return r
+                res = search(E)
+                if res is not None:
+                    return res
             D[best] = m ^ b
             if not prop(D, [best]):
                 return None
 
-    D = [full] * nn
+    D = [full] * nn + [0] * (2 * n)
     q = []
-    for i, v in enumerate(grid):
+    for i in range(nn):
+        v = grid[i]
         if v:
             D[i] = 1 << v
             q.append(i)
-    q.extend(range(nn))
+        elif hasq[i]:
+            q.append(i)
     if not prop(D, q):
         return None
     return search(D)
 
 
 def run(data):
-    it = iter(data.split())
-    t = int(next(it))
+    vals = list(map(int, data.split()))
+    t = vals[0]
+    pos = 1
     out = []
+    digits = [str(v) for v in range(10)]
     for _ in range(t):
-        n = int(next(it))
-        k = int(next(it))
-        grid = [int(next(it)) for _ in range(n * n)]
+        n = vals[pos]
+        k = vals[pos + 1]
+        pos += 2
+        nn = n * n
+        grid = vals[pos:pos + nn]
+        pos += nn
         ineqs = []
         for _ in range(k):
-            r1 = int(next(it)); c1 = int(next(it))
-            r2 = int(next(it)); c2 = int(next(it))
-            ineqs.append((r1 * n + c1, r2 * n + c2))
+            ineqs.append((vals[pos] * n + vals[pos + 1],
+                          vals[pos + 2] * n + vals[pos + 3]))
+            pos += 4
         D = solve_puzzle(n, grid, ineqs)
-        vals = [m.bit_length() - 1 for m in D]
-        for r in range(n):
-            out.append(" ".join(map(str, vals[r * n:r * n + n])))
+        cells = [digits[m.bit_length() - 1] for m in D[:nn]]
+        for r in range(0, nn, n):
+            out.append(" ".join(cells[r:r + n]))
     return "\n".join(out) + "\n"
 
 
 def main():
     in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    names = []
     try:
         names = sorted(f for f in os.listdir(in_dir) if f.endswith(".in"))
     except OSError:
-        pass
+        names = []
     if not names:
-        sys.stdout.write(run(sys.stdin.read()))
+        sys.stdout.write(run(sys.stdin.buffer.read()))
         return
     for name in names:
-        with open(os.path.join(in_dir, name)) as f:
+        with open(os.path.join(in_dir, name), "rb") as f:
             data = f.read()
         res = run(data)
         with open(os.path.join(out_dir, name[:-3] + ".out"), "w") as f:
             f.write(res)
 
 
-main()
+if __name__ == "__main__":
+    main()
