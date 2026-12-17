@@ -10,7 +10,9 @@ still possible).  Propagation is queue driven:
     b's largest value, so bounds travel through chains of empty cells,
   * at each fixed point a value that fits in only one cell of a row or a
     column is placed there (hidden single), and a row or column that has
-    lost a value altogether is a contradiction.
+    lost a value altogether is a contradiction.  A value can only appear
+    or vanish in a row or column whose cells changed, so that sweep runs
+    over those alone, kept as a bit per row and column.
 A cell is queued only when that can lead somewhere: it became a single
 value, or it has an inequality and its smallest or largest value moved.
 Search branches on the open cell with the fewest values left: first the
@@ -22,17 +24,22 @@ import sys
 _TABLES = {}
 
 
-def _fix(D, u, single, push):
-    """Place the values of `single` that fit only one cell of unit u."""
+def _fix(D, u, single, push, ubit):
+    """Place the values of `single` that fit only one cell of unit u.
+
+    Returns the rows and columns it touched, or -1 on a contradiction.
+    """
+    dirty = 0
     for c in u:
         m = D[c]
         s = m & single
         if s and m != s:
             if s & (s - 1):
-                return False
+                return -1
             D[c] = s
+            dirty |= ubit[c]
             push(c)
-    return True
+    return dirty
 
 
 def tables(n):
@@ -48,14 +55,16 @@ def tables(n):
         units += [tuple(range(k, nn, n)) for k in range(n)]
         rowu = [nn + c // n for c in range(nn)]
         colu = [nn + n + c % n for c in range(nn)]
-        t = _TABLES[n] = (peers, units, rowu, colu)
+        # the row and the column of a cell as one pair of bits
+        ubit = [(1 << (c // n)) | (1 << (n + c % n)) for c in range(nn)]
+        t = _TABLES[n] = (peers, units, rowu, colu, ubit)
     return t
 
 
 def solve_puzzle(n, grid, ineqs):
     nn = n * n
     full = (1 << (n + 1)) - 2
-    peers, units, rowu, colu = tables(n)
+    peers, units, rowu, colu, ubit = tables(n)
     above = [[] for _ in range(nn)]  # cells that must hold a larger value
     below = [[] for _ in range(nn)]  # cells that must hold a smaller value
     hasq = [False] * nn
@@ -68,13 +77,15 @@ def solve_puzzle(n, grid, ineqs):
         deg[a] += 1
         deg[b] += 1
 
-    def prop(D, q):
+    def prop(D, q, dirty):
         peers_ = peers
         above_ = above
         below_ = below
         hasq_ = hasq
         rowu_ = rowu
         colu_ = colu
+        ubit_ = ubit
+        units_ = units
         push = q.append
         pop = q.pop
         while True:
@@ -93,6 +104,7 @@ def solve_puzzle(n, grid, ineqs):
                         d = D[p]
                         if d & m:
                             nd = d & nm
+                            dirty |= ubit_[p]
                             if not nd & (nd - 1):
                                 if not nd:
                                     return False
@@ -112,6 +124,7 @@ def solve_puzzle(n, grid, ineqs):
                             if not nd:
                                 return False
                             D[p] = nd
+                            dirty |= ubit_[p]
                             push(p)
                 be = below_[c]
                 if be:
@@ -123,12 +136,20 @@ def solve_puzzle(n, grid, ineqs):
                             if not nd:
                                 return False
                             D[p] = nd
+                            dirty |= ubit_[p]
                             push(p)
-            # hidden singles, and every value still somewhere in each unit
-            # D[nn + u] holds the values already placed in unit u (rows,
-            # then columns), so only values not yet placed count here.
-            k = nn
-            for u in units:
+            # hidden singles, and every value still somewhere in each unit,
+            # over the rows and columns that lost a value since the last
+            # sweep (nothing can have changed in the others).  D[nn + u]
+            # holds the values already placed in unit u (rows, then
+            # columns), so only values not yet placed count here.
+            todo = dirty
+            dirty = 0
+            while todo:
+                ub = todo & -todo
+                todo ^= ub
+                k = ub.bit_length() - 1
+                u = units_[k]
                 once = 0
                 twice = 0
                 for c in u:
@@ -137,10 +158,12 @@ def solve_puzzle(n, grid, ineqs):
                     once |= m
                 if once != full:
                     return False
-                s = once & ~twice & ~D[k]
-                k += 1
-                if s and not _fix(D, u, s, push):
-                    return False
+                s = once & ~twice & ~D[nn + k]
+                if s:
+                    got = _fix(D, u, s, push, ubit_)
+                    if got < 0:
+                        return False
+                    dirty |= got
             if not q:
                 return True
 
@@ -163,12 +186,13 @@ def solve_puzzle(n, grid, ineqs):
             b = m & -m
             E = D[:]
             E[best] = b
-            if prop(E, [best]):
+            ub = ubit[best]
+            if prop(E, [best], ub):
                 res = search(E)
                 if res is not None:
                     return res
             D[best] = m ^ b
-            if not prop(D, [best]):
+            if not prop(D, [best], ub):
                 return None
 
     D = [full] * nn + [0] * (2 * n)
@@ -180,7 +204,7 @@ def solve_puzzle(n, grid, ineqs):
             q.append(i)
         elif hasq[i]:
             q.append(i)
-    if not prop(D, q):
+    if not prop(D, q, (1 << (2 * n)) - 1):
         return None
     return search(D)
 
