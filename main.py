@@ -24,24 +24,6 @@ import sys
 _TABLES = {}
 
 
-def _fix(D, u, single, push, ubit):
-    """Place the values of `single` that fit only one cell of unit u.
-
-    Returns the rows and columns it touched, or -1 on a contradiction.
-    """
-    dirty = 0
-    for c in u:
-        m = D[c]
-        s = m & single
-        if s and m != s:
-            if s & (s - 1):
-                return -1
-            D[c] = s
-            dirty |= ubit[c]
-            push(c)
-    return dirty
-
-
 def tables(n):
     t = _TABLES.get(n)
     if t is None:
@@ -57,14 +39,28 @@ def tables(n):
         colu = [nn + n + c % n for c in range(nn)]
         # the row and the column of a cell as one pair of bits
         ubit = [(1 << (c // n)) | (1 << (n + c % n)) for c in range(nn)]
-        t = _TABLES[n] = (peers, units, rowu, colu, ubit)
+        # mask -> what an inequality leaves of the cell above it (every
+        # value over the mask's smallest) and of the cell below it (every
+        # value under the mask's largest); a table beats bit_length() here
+        lim = 1 << (n + 1)
+        hi = [0] * lim
+        lo = [0] * lim
+        pk = [0] * lim
+        for m in range(1, lim):
+            hi[m] = -((m & -m) << 1)
+            lo[m] = (1 << (m.bit_length() - 1)) - 1
+            # branching key: eight times the count of values left, so the
+            # number of inequalities can break ties; a cell with one value
+            # left is kept out of the running altogether
+            pk[m] = m.bit_count() * 8 if m & (m - 1) else 9999
+        t = _TABLES[n] = (peers, units, rowu, colu, ubit, hi, lo, pk)
     return t
 
 
 def solve_puzzle(n, grid, ineqs):
     nn = n * n
     full = (1 << (n + 1)) - 2
-    peers, units, rowu, colu, ubit = tables(n)
+    peers, units, rowu, colu, ubit, hi, lo, pk = tables(n)
     above = [[] for _ in range(nn)]  # cells that must hold a larger value
     below = [[] for _ in range(nn)]  # cells that must hold a smaller value
     hasq = [False] * nn
@@ -86,6 +82,8 @@ def solve_puzzle(n, grid, ineqs):
         colu_ = colu
         ubit_ = ubit
         units_ = units
+        hi_ = hi
+        lo_ = lo
         push = q.append
         pop = q.pop
         while True:
@@ -116,7 +114,7 @@ def solve_puzzle(n, grid, ineqs):
                                     push(p)
                 ab = above_[c]
                 if ab:
-                    keep = -((m & -m) << 1)
+                    keep = hi_[m]
                     for p in ab:
                         d = D[p]
                         nd = d & keep
@@ -128,7 +126,7 @@ def solve_puzzle(n, grid, ineqs):
                             push(p)
                 be = below_[c]
                 if be:
-                    keep = (1 << (m.bit_length() - 1)) - 1
+                    keep = lo_[m]
                     for p in be:
                         d = D[p]
                         nd = d & keep
@@ -160,27 +158,35 @@ def solve_puzzle(n, grid, ineqs):
                     return False
                 s = once & ~twice & ~D[nn + k]
                 if s:
-                    got = _fix(D, u, s, push, ubit_)
-                    if got < 0:
-                        return False
-                    dirty |= got
+                    # a value that fits only one cell of the unit goes there
+                    for c in u:
+                        m = D[c]
+                        t = m & s
+                        if t and m != t:
+                            if t & (t - 1):
+                                return False
+                            D[c] = t
+                            dirty |= ubit_[c]
+                            push(c)
             if not q:
                 return True
 
     def search(D):
         r = range(nn)
+        pk_ = pk
+        deg_ = deg
         while True:
-            best = -1
-            bc = 999
-            # fewest values first; among equals, the most inequalities
+            best = 0
+            bc = 9999
+            # fewest values first; among equals, the most inequalities.
+            # pk scores a cell with one value left far above any open one,
+            # so the scan needs no test of its own.
             for i in r:
-                k = D[i].bit_count()
-                if k > 1:
-                    k = k * 8 - deg[i]
-                    if k < bc:
-                        bc = k
-                        best = i
-            if best < 0:
+                k = pk_[D[i]] - deg_[i]
+                if k < bc:
+                    bc = k
+                    best = i
+            if bc > 900:
                 return D
             m = D[best]
             b = m & -m

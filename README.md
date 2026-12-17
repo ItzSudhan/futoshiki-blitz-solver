@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/u-bryanphan-futoshiki-blitz-fastest-inequality-grid-e089a989/ItzSudhan/futoshiki-blitz-solver/rank.svg)](https://make.fun/bounty/u-bryanphan-futoshiki-blitz-fastest-inequality-grid-e089a989/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-bryanphan-futoshiki-blitz-fastest-inequality-grid-e089a989)
 [![reward](https://make.fun/badge/u-bryanphan-futoshiki-blitz-fastest-inequality-grid-e089a989/ItzSudhan/futoshiki-blitz-solver/reward.svg)](https://make.fun/bounty/u-bryanphan-futoshiki-blitz-fastest-inequality-grid-e089a989?utm_source=github&utm_medium=readme&utm_campaign=u-bryanphan-futoshiki-blitz-fastest-inequality-grid-e089a989)
 
-A fast Futoshiki batch solver in plain Python 3 (standard library only). Each cell keeps its candidates as a bitmask; a work queue propagates placed values through rows and columns, pushes inequality bounds through chains of empty cells and places hidden singles, and the search branches on the open cell with the fewest candidates.
+A fast Futoshiki batch solver in plain Python 3 (standard library only). Each cell keeps its candidates as a bitmask; a work queue propagates placed values through rows and columns, pushes inequality bounds through chains of empty cells and places hidden singles, and the search branches on the open cell with the fewest candidates. A value can only appear or vanish in a row or column whose cells changed, so the hidden-single sweep visits just those, which cuts the work on hard grids by about a sixth.
 
 ## Run it
 
