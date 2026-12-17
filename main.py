@@ -204,6 +204,8 @@ def run(data):
                           vals[pos + 2] * n + vals[pos + 3]))
             pos += 4
         D = solve_puzzle(n, grid, ineqs)
+        if D is None:  # no solution (never for valid input): echo the givens
+            D = [1 << v for v in grid]
         cells = [digits[m.bit_length() - 1] for m in D[:nn]]
         for r in range(0, nn, n):
             out.append(" ".join(cells[r:r + n]))
